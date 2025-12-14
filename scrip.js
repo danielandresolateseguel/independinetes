@@ -927,6 +927,20 @@ document.addEventListener('DOMContentLoaded', function() {
             itemInfo.appendChild(itemName);
             itemInfo.appendChild(itemPrice);
             itemInfo.appendChild(itemQuantityContainer);
+            const itemNotesContainer = document.createElement('div');
+            itemNotesContainer.className = 'cart-item-notes-container';
+            const itemNotesLabel = document.createElement('label');
+            itemNotesLabel.className = 'cart-item-notes-label';
+            itemNotesLabel.textContent = 'Detalle';
+            const itemNotesInput = document.createElement('input');
+            itemNotesInput.type = 'text';
+            itemNotesInput.className = 'cart-item-notes-input';
+            itemNotesInput.placeholder = 'Ej: sin condimentos';
+            itemNotesInput.value = (item.notes || '');
+            itemNotesInput.addEventListener('input', function(){ item.notes = this.value || ''; saveCart(); });
+            itemNotesContainer.appendChild(itemNotesLabel);
+            itemNotesContainer.appendChild(itemNotesInput);
+            itemInfo.appendChild(itemNotesContainer);
             
             // Agregar los elementos al elemento del producto
             cartItem.appendChild(itemImage);
@@ -969,7 +983,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 name: name,
                 price: price,
                 image: imageSrc,
-                quantity: 1
+                quantity: 1,
+                notes: ''
             });
         }
         
@@ -1236,7 +1251,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Función para enlazar eventos a todos los botones de carrito existentes/no enlazados
     function bindAddToCartEvents(context) {
         const scope = context || document;
-        const buttons = scope.querySelectorAll('.add-to-cart-btn');
+        const buttons = scope.querySelectorAll('.add-to-cart-btn:not(#modal-add-to-cart-btn)');
         buttons.forEach(btn => {
             if (btn.dataset.bound === 'true') return;
             btn.addEventListener('click', onAddToCartClick);
@@ -1266,16 +1281,26 @@ document.addEventListener('DOMContentLoaded', function() {
         const orderType = orderTypeEl ? orderTypeEl.value : (CHECKOUT_MODE === 'mesa' ? 'mesa' : 'none');
         const mesaNumberEl = document.getElementById('mesa-number');
         const addressEl = document.getElementById('delivery-address');
+        const contactPhoneEl = document.getElementById('contact-phone');
         const mesaNumber = mesaNumberEl ? (mesaNumberEl.value || '').trim() : '';
         const address = addressEl ? (addressEl.value || '').trim() : '';
+        const contactPhone = contactPhoneEl ? (contactPhoneEl.value || '').trim() : '';
+        const orderNotesEl = document.getElementById('order-notes');
+        const orderNotes = orderNotesEl ? (orderNotesEl.value || '').trim() : '';
 
         if (orderType === 'mesa' && !mesaNumber) {
             alert('Por favor, ingresa el número de mesa.');
             return;
         }
-        if (orderType === 'direccion' && !address) {
-            alert('Por favor, ingresa la dirección de entrega.');
-            return;
+        if (orderType === 'direccion') {
+            if (!address) {
+                alert('Por favor, ingresa la dirección de entrega.');
+                return;
+            }
+            if (!contactPhone) {
+                alert('Por favor, ingresa el teléfono de contacto.');
+                return;
+            }
         }
         
         // Crear el mensaje de WhatsApp
@@ -1298,6 +1323,7 @@ document.addEventListener('DOMContentLoaded', function() {
             mensaje += `   📊 Cantidad: ${item.quantity}\n`;
             mensaje += `   💵 Precio unitario: ${precioFormateado}\n`;
             mensaje += `   💰 Subtotal: $${parseInt(item.price * item.quantity).toLocaleString('es-AR')} ARS\n`;
+            if ((item.notes || '').trim()) { mensaje += `   📝 Detalle: ${(item.notes||'').trim()}\n`; }
             mensaje += '\n';
         });
         
@@ -1322,6 +1348,7 @@ document.addEventListener('DOMContentLoaded', function() {
         } else {
             mensaje += `\n`;
         }
+        if (orderNotes) { mensaje += `📝 Detalle adicional: ${orderNotes}\n\n`; }
         if (orderType !== 'mesa') {
             mensaje += '¿Podrías confirmarme la disponibilidad y el método de entrega?\n\n';
         }
@@ -1336,7 +1363,58 @@ document.addEventListener('DOMContentLoaded', function() {
         
         // Crear el enlace de WhatsApp con precedencia de BusinessConfig
         const urlWhatsApp = `https://wa.me/${getWhatsappNumber()}?text=${mensajeCodificado}`;
-        
+
+        // Enviar el pedido al backend (no bloquea WhatsApp si falla)
+        try {
+            // Determinar slug dinámico: data-tenant en <body> o nombre de archivo .html
+            function getTenantSlug() {
+                const dataSlug = (document.body && document.body.dataset && document.body.dataset.tenant) ? document.body.dataset.tenant.trim() : '';
+                let slug = dataSlug;
+                if (!slug) {
+                    try {
+                        const name = (window.location.pathname.split('/').pop() || '').replace(/\.html$/,'');
+                        if (name) slug = name;
+                    } catch (_) {}
+                }
+                // Normalizar alias comunes
+                const alias = {
+                    'gatrolocal1': 'gastronomia-local1',
+                    'gastro-local1': 'gastronomia-local1',
+                    'gastro1': 'gastronomia-local1'
+                };
+                slug = alias[slug] || slug || 'gastronomia-local1';
+                return slug;
+            }
+
+            const payload = {
+                tenant_slug: getTenantSlug(),
+                order_type: orderType,
+                table_number: orderType === 'mesa' ? mesaNumber : '',
+                address: orderType === 'direccion' ? { address } : {},
+                customer_phone: orderType === 'direccion' ? contactPhone : '',
+                items: cart.map(it => ({ id: it.id, name: it.name, price: it.price, quantity: it.quantity, notes: it.notes || '' })),
+                order_notes: orderNotes
+            };
+            // Usar mismo origen (Flask en 8000)
+            const API_BASE = window.location.origin;
+            fetch(new URL('/api/orders', API_BASE).toString(), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            }).then(async (resp) => {
+                if (resp.ok) {
+                    const data = await resp.json();
+                    console.log('Pedido registrado en backend', data);
+                    try { announceCart(`Pedido #${data.order_id} registrado (Total: $${data.total}).`); } catch (_) {}
+                } else {
+                    console.warn('No se pudo registrar el pedido en backend');
+                    alert('No se pudo registrar el pedido en el sistema. Se continuará por WhatsApp.');
+                }
+            }).catch(err => console.warn('Error de red al registrar pedido', err));
+        } catch (e) {
+            console.warn('Excepción al preparar el payload del pedido', e);
+        }
+
         // Abrir WhatsApp
         window.open(urlWhatsApp, '_blank');
         
@@ -2911,7 +2989,7 @@ document.addEventListener('DOMContentLoaded', function() {
             return map[cat] || (cat.charAt(0).toUpperCase() + cat.slice(1));
         }
 
-        function renderCatalogFromBusinessConfig() {
+        async function renderCatalogFromBusinessConfig() {
             const cfg = window.BusinessConfig;
             const grid = document.querySelector('#menu-gastronomia .products-grid');
             if (!cfg || !Array.isArray(cfg.catalog) || !grid) return;
@@ -2930,10 +3008,36 @@ document.addEventListener('DOMContentLoaded', function() {
                 return;
             }
 
+            // Overrides desde API de productos
+            let overrides = {};
+            try {
+                const origin = window.location.origin || '';
+                const base = /^file:/i.test(origin) ? 'http://127.0.0.1:8000' : origin;
+                const slug = (document.body && document.body.dataset && (document.body.dataset.tenant || document.body.dataset.slug)) || getBusinessSlug() || '';
+                if (slug) {
+                    const u = new URL('/api/products', base);
+                    u.searchParams.set('tenant_slug', slug);
+                    const resp = await fetch(u.toString(), { credentials: 'include' });
+                    if (resp.ok) {
+                        const json = await resp.json();
+                        const arr = Array.isArray(json.products) ? json.products : [];
+                        arr.forEach(p => { overrides[p.id] = p; });
+                    }
+                }
+            } catch (_) {}
+
             const parts = catalog.map((p, idx) => {
                 const id = p.id || `prod-${idx+1}`;
                 const cats = (p.categories || []).join(', ');
-                const price = parseInt(p.price);
+                const ov = overrides[id] || {};
+                if (ov && ov.active === false) {
+                    return '';
+                }
+                const price = isFinite(parseInt(ov.price)) ? parseInt(ov.price) : parseInt(p.price);
+                const stockValRaw = ov && typeof ov.stock !== 'undefined' ? ov.stock : undefined;
+                const stockVal = isFinite(parseInt(stockValRaw)) ? parseInt(stockValRaw) : undefined;
+                const badgeHtml = (typeof stockVal !== 'undefined') ? (stockVal <= 0 ? '<span class="stock-badge out">Sin stock</span>' : (stockVal <= 5 ? '<span class="stock-badge low">Últimas unidades</span>' : '')) : '';
+                const btnDisabledAttr = (typeof stockVal !== 'undefined' && stockVal <= 0) ? 'disabled' : '';
                 const priceText = isFinite(price) ? `$${price.toLocaleString('es-AR')} ARS` : (p.priceText || '');
                 // Soportar claves imageSrc o image, y normalizar espacios
                 const rawImg = p.imageSrc || p.image || '';
@@ -2941,8 +3045,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 // Si no hay imagen, usar una segura para evitar espacios en blanco
                 const imgSrc = normalizedImg || 'Imagenes/asus-proart-p16.png';
                 const imgAlt = p.imageAlt || p.name || '';
-                const desc = p.description || '';
-                const name = p.name || `Producto ${idx+1}`;
+                const desc = (typeof ov.details === 'string' && ov.details) ? ov.details : (p.description || '');
+                const name = (typeof ov.name === 'string' && ov.name.trim()) ? ov.name : (p.name || `Producto ${idx+1}`);
                 return `
                 <div class="product-card searchable-item" id="${id}" data-food-category="${cats}">
                     <div class="product-image">
@@ -2951,9 +3055,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     <div class="product-info">
                         <h3>${name}</h3>
                         ${desc ? `<p class=\"product-description\">${desc}</p>` : ''}
+                        ${badgeHtml}
                         ${priceText ? `<p class=\"product-price\">${priceText}</p>` : ''}
-                        <button class="add-to-cart-btn" data-id="${id}" data-name="${name}" data-price="${isFinite(price) ? price : 0}">Añadir al carrito</button>
-                    </div>
+                        <button class="add-to-cart-btn" ${btnDisabledAttr} data-id="${id}" data-name="${name}" data-price="${isFinite(price) ? price : 0}">Añadir al carrito</button>
+                </div>
                 </div>`;
             });
 
@@ -2968,6 +3073,77 @@ document.addEventListener('DOMContentLoaded', function() {
             // Refrescar buscables y botones
             refreshSearchableItems();
             bindAddToCartEvents(grid);
+
+            // Segunda pasada: garantizar overrides desde API sobre el DOM final
+            try {
+                const origin = window.location.origin || '';
+                const base = /^file:/i.test(origin) ? 'http://127.0.0.1:8000' : origin;
+                const slug = (document.body && document.body.dataset && (document.body.dataset.tenant || document.body.dataset.slug)) || getBusinessSlug() || '';
+                if (slug) {
+                    const u = new URL('/api/products', base);
+                    u.searchParams.set('tenant_slug', slug);
+                    const resp = await fetch(u.toString(), { credentials: 'include' });
+                    if (resp.ok) {
+                        const json = await resp.json();
+                        const arr = Array.isArray(json.products) ? json.products : [];
+                        const map = {};
+                        arr.forEach(p => { map[p.id] = p; });
+                const cards = grid.querySelectorAll('.product-card');
+                cards.forEach(card => {
+                    let id = card.getAttribute('id') || '';
+                    const btn = card.querySelector('.add-to-cart-btn');
+                    let ov = map[id];
+                    if (!ov && btn) {
+                        const bid = btn.getAttribute('data-id') || '';
+                        ov = map[bid];
+                    }
+                    if (!ov && /^destacado(\d+)/.test(id)) {
+                        try {
+                            const n = id.match(/^destacado(\d+)/)[1];
+                            ov = map[`dest${n}`];
+                        } catch (_) {}
+                    }
+                    if (!ov) return;
+                    if (ov.active === false) { card.style.display = 'none'; return; }
+                    const h = card.querySelector('.product-info h3');
+                    if (h && typeof ov.name === 'string') h.textContent = String(ov.name || '');
+                    const desc = card.querySelector('.product-description');
+                    if (desc && typeof ov.details === 'string') desc.textContent = ov.details;
+                    const pr = card.querySelector('.product-price');
+                    const priceVal = isFinite(parseInt(ov.price)) ? parseInt(ov.price) : 0;
+                    if (pr) pr.textContent = `$${priceVal.toLocaleString('es-AR')} ARS`;
+                    if (btn) {
+                        btn.setAttribute('data-price', String(priceVal));
+                        btn.setAttribute('data-name', String(ov.name || ''));
+                        if (isFinite(parseInt(ov.stock)) && parseInt(ov.stock) <= 0) { btn.setAttribute('disabled',''); } else { btn.removeAttribute('disabled'); }
+                    }
+                    const info = card.querySelector('.product-info');
+                    if (info && isFinite(parseInt(ov.stock))) {
+                        let badge = card.querySelector('.stock-badge');
+                        const sval = parseInt(ov.stock);
+                        const txt = sval <= 0 ? 'Sin stock' : (sval <= 5 ? 'Últimas unidades' : '');
+                        const cls = sval <= 0 ? 'stock-badge out' : (sval <= 5 ? 'stock-badge low' : '');
+                        if (txt) {
+                            if (!badge) {
+                                badge = document.createElement('span');
+                                badge.className = cls;
+                                badge.textContent = txt;
+                                const priceEl = card.querySelector('.product-price');
+                                if (priceEl && priceEl.parentElement === info) info.insertBefore(badge, priceEl);
+                                else info.appendChild(badge);
+                            } else {
+                                badge.className = cls;
+                                badge.textContent = txt;
+                                badge.style.display = '';
+                            }
+                        } else if (badge) {
+                            badge.style.display = 'none';
+                        }
+                    }
+                });
+                    }
+                }
+            } catch (_) {}
         }
 
         function renderFiltersFromBusinessConfig() {
@@ -3038,8 +3214,8 @@ document.addEventListener('DOMContentLoaded', function() {
             applyCategoryFilter();
         }
 
-        function renderGastronomyFromBusinessConfig() {
-            renderCatalogFromBusinessConfig();
+        async function renderGastronomyFromBusinessConfig() {
+            await renderCatalogFromBusinessConfig();
             renderFiltersFromBusinessConfig();
             // Re-inicializar loaders para imágenes recién renderizadas
             try {
@@ -3050,6 +3226,7 @@ document.addEventListener('DOMContentLoaded', function() {
             } catch (e) {
                 // silencioso
             }
+            await applyOverridesToDocumentProducts();
         }
 
         // Render al estar lista la BusinessConfig
@@ -3058,6 +3235,53 @@ document.addEventListener('DOMContentLoaded', function() {
         if (window.BusinessConfig && window.BusinessConfig.__loaded) {
             renderGastronomyFromBusinessConfig();
         }
+
+        async function applyOverridesToDocumentProducts() {
+            try {
+                const origin = window.location.origin || '';
+                const base = /^file:/i.test(origin) ? 'http://127.0.0.1:8000' : origin;
+                const slug = (document.body && document.body.dataset && (document.body.dataset.tenant || document.body.dataset.slug)) || getBusinessSlug() || '';
+                if (!slug) return;
+                const u = new URL('/api/products', base);
+                u.searchParams.set('tenant_slug', slug);
+                const resp = await fetch(u.toString(), { credentials: 'include' });
+                if (!resp.ok) return;
+                const json = await resp.json();
+                const arr = Array.isArray(json.products) ? json.products : [];
+                const map = {};
+                arr.forEach(p => { map[p.id] = p; });
+                const cards = document.querySelectorAll('.product-card');
+                cards.forEach(card => {
+                    let id = card.getAttribute('id') || '';
+                    const btn = card.querySelector('.add-to-cart-btn');
+                    let ov = map[id];
+                    if (!ov && btn) {
+                        const bid = btn.getAttribute('data-id') || '';
+                        ov = map[bid];
+                    }
+                    if (!ov && /^destacado(\d+)/.test(id)) {
+                        try {
+                            const n = id.match(/^destacado(\d+)/)[1];
+                            ov = map[`dest${n}`];
+                        } catch (_) {}
+                    }
+                    if (!ov) return;
+                    if (ov.active === false) { card.style.display = 'none'; return; }
+                    const h = card.querySelector('.product-info h3');
+                    if (h && typeof ov.name === 'string') h.textContent = String(ov.name || '');
+                    const desc = card.querySelector('.product-description');
+                    if (desc && typeof ov.details === 'string') desc.textContent = ov.details;
+                    const pr = card.querySelector('.product-price');
+                    const priceVal = isFinite(parseInt(ov.price)) ? parseInt(ov.price) : 0;
+                    if (pr) pr.textContent = `$${priceVal.toLocaleString('es-AR')} ARS`;
+                    if (btn) {
+                        btn.setAttribute('data-price', String(priceVal));
+                        btn.setAttribute('data-name', String(ov.name || ''));
+                    }
+                });
+            } catch (_) {}
+        }
+        document.addEventListener('DOMContentLoaded', () => { applyOverridesToDocumentProducts(); });
     }
     
     // =============================

@@ -283,6 +283,31 @@ body[data-page="gastronomia"] .products.searchable-section {
    border-radius: 8px;
    outline: none;
  }
+
+ /* Inputs adicionales con estilo más redondeado (teléfono y detalle del pedido) */
+ .sector-gastronomia .cart-order-options input[type="tel"],
+ .sector-gastronomia .cart-order-options textarea {
+   width: 100%;
+   padding: 10px 12px;
+   border: 1px solid rgba(43, 182, 115, 0.25);
+   border-radius: 12px;
+   background: #fff;
+   outline: none;
+   transition: box-shadow 0.2s ease, border-color 0.2s ease;
+ }
+ .sector-gastronomia .cart-order-options input[type="tel"]:focus,
+ .sector-gastronomia .cart-order-options textarea:focus {
+   border-color: rgba(43, 182, 115, 0.5);
+   box-shadow: 0 0 0 3px rgba(43, 182, 115, 0.15);
+ }
+ .sector-gastronomia .cart-order-options textarea {
+   resize: vertical;
+   min-height: 64px;
+ }
+ .sector-gastronomia .cart-order-options input[type="tel"]::placeholder,
+ .sector-gastronomia .cart-order-options textarea::placeholder {
+   color: #7a8a84;
+ }
  .sector-gastronomia .cart-order-options input[type="text"]:focus {
    border-color: rgba(43, 182, 115, 0.45);
  }
